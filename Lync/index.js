@@ -99,8 +99,7 @@ function argHelp(err) {
 ┃ LYNC HELP                  Displays the list of available arguments.              ┃
 ┃      CONFIG                Opens the config file.                                 ┃
 ┃      SERVE ${cyan('project.json', true)}?   Syncs the project.                                     ┃
-┃      OPEN  ${cyan('project.json', true)}?   Builds, syncs, and opens the project in Roblox Studio. ┃
-┃      BUILD ${cyan('project.json', true)}?   Builds the project to file.                            ┃
+┃      OPEN  ${cyan('project.json', true)}?   Syncs and opens the project in Roblox Studio.          ┃
 ┃      FETCH ${cyan('project.json', true)}?   Downloads the list of sources in the project file.     ┃
 ┣╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍┫
 ┃ ${cyan('project.json', true)}?   The project file to read from and serve.                          ┃
@@ -121,7 +120,7 @@ if (MODE == '' || MODE == 'help') {
 	})
 	process.exit(0)
 }
-if (MODE != 'serve' && MODE != 'open' && MODE != 'build' && MODE != 'fetch') argHelp('Mode must be SERVE, OPEN, BUILD, or FETCH')
+if (MODE != 'serve' && MODE != 'open' && MODE != 'fetch') argHelp('Mode must be SERVE, OPEN, or FETCH')
 if (MODE == 'open' && PLATFORM != 'windows' && PLATFORM != 'macos') argHelp('Cannot use OPEN mode on Linux')
 const PROJECT_JSON = ARGS[1] && ARGS[1].replace(/\\/g, '/') || 'default.project.json'
 
@@ -242,12 +241,11 @@ function assignMap(robloxPath, mapDetails, mtimeMs) {
 	}
 	if (DEBUG) console.log('Mapping', mapDetails.Type, green(robloxPath), '->', cyan(localPath || ''))
 	if (robloxPath in map.tree) {
-		if (map.tree[robloxPath].Path != localPath && !map.tree[robloxPath].ProjectJson) {
-			console.error(yellow(`Collision on '${robloxPath}'`))
-			if (DEBUG) console.error(map.tree[robloxPath], '->', mapDetails)
-		}
 		if (map.tree[robloxPath].ProjectJson) {
 			mapDetails.ProjectJson = map.tree[robloxPath].ProjectJson
+		} else if (map.tree[robloxPath].Path != localPath) {
+			console.error(yellow(`Collision on '${robloxPath}'`))
+			if (DEBUG) console.error(map.tree[robloxPath], '->', mapDetails)
 		}
 	}
 	map.tree[robloxPath] = mapDetails
@@ -260,7 +258,7 @@ function assignMap(robloxPath, mapDetails, mtimeMs) {
 		const terrainPath = path.relative(process.cwd(), mapDetails.TerrainRegion[0]).replace(/\\/g, '/')
 		mTimes[terrainPath] = fs.statSync(terrainPath).mtimeMs
 	}
-	if (MODE != 'build' && !firstMapped && localPath) {
+	if (!firstMapped && localPath) {
 		runJobs('start', localPath)
 	}
 }
@@ -726,7 +724,7 @@ async function changedJson() {
 		process.exit()
 	}
 	process.chdir(path.resolve(PROJECT_JSON, '..'))
-	if (MODE != 'serve' && MODE != 'open' && MODE != 'build') return
+	if (MODE != 'serve' && MODE != 'open') return
 	let globIgnorePathsArr = [
 		PROJECT_JSON,
 		path.relative(process.cwd(), path.resolve(PROJECT_JSON, '../sourcemap.json')).replace(/\\/g, '/'),
@@ -919,12 +917,6 @@ async function fetchSources() {
 	}
 
 	console.log()
-	
-	// Build
-	if (MODE == 'build') {
-		console.error(red('Build error:'), yellow('Unimplemented'))
-		process.exit(1)
-	}
 
 	// Open place
 	if (MODE == 'open') {
@@ -965,13 +957,13 @@ async function fetchSources() {
 				try {
 					const parentPathString = path.relative(process.cwd(), path.resolve(localPath, '..')).replace(/\\/g, '/')
 
-					if (localPath in mTimes) {
-		
+					if ((event == 'unlink' | event == 'change') && localPath in mTimes) {
+
 						// Deleted
 						if (!localPathStats) {
 							console.log('D', cyan(localPath))
 							for (const key in map.tree) {
-		
+
 								// Direct, non-Init
 								if (map.tree[key].Path == localPath && map.tree[key].InitParent != parentPathString) {
 									delete mTimes[localPath]
@@ -984,17 +976,18 @@ async function fetchSources() {
 
 								// Init
 								if (key in map.tree && map.tree[key].InitParent == parentPathString && localPathIsInit(localPath)) {
+									delete mTimes[localPath]
+									delete mTimes[map.tree[key].Path]
+									delete map.tree[key]
 									if (fs.existsSync(parentPathString)) {
-										delete mTimes[localPath]
-										delete map.tree[key]
 										await mapDirectory(parentPathString, key)
 									}
 								}
 
 								// Meta
 								if (key in map.tree && map.tree[key].Meta && (map.tree[key].Meta == localPath || map.tree[key].Meta.startsWith(localPath + '/'))) {
+									delete mTimes[localPath]
 									if (fs.existsSync(map.tree[key].Path)) {
-										delete mTimes[localPath]
 										await mapDirectory(map.tree[key].Path, key, 'Modified')
 									}
 								}
@@ -1084,25 +1077,23 @@ async function fetchSources() {
 	// Start server
 
 	http.createServer(function(req, res) {
-		if (MODE != 'build') {
-			if (securityKey == null) {
-				if (!('key' in req.headers)) {
-					const errText = 'Missing Key header'
-					console.error(red('Server error:'), yellow(errText))
-					console.log('Headers:', req.headers)
-					res.writeHead(403)
-					res.end(errText)
-					return
-				}
-				securityKey = req.headers.key
-				console.log(`Client connected: ${yellow(req.socket.remoteAddress)}`)
-			} else if (req.headers.key != securityKey) {
-				const errText = `Security key mismatch. The current session will now be terminated. (Key = ${req.headers.key})\nPlease check for any malicious plugins or scripts and try again.`
-				console.error(red('Terminated:'), yellow(errText))
+		if (securityKey == null) {
+			if (!('key' in req.headers)) {
+				const errText = 'Missing Key header'
+				console.error(red('Server error:'), yellow(errText))
+				console.log('Headers:', req.headers)
 				res.writeHead(403)
 				res.end(errText)
-				process.exit()
+				return
 			}
+			securityKey = req.headers.key
+			console.log(`Client connected: ${yellow(req.socket.remoteAddress)}`)
+		} else if (req.headers.key != securityKey) {
+			const errText = `Security key mismatch. The current session will now be terminated. (Key = ${req.headers.key})\nPlease check for any malicious plugins or scripts and try again.`
+			console.error(red('Terminated:'), yellow(errText))
+			res.writeHead(403)
+			res.end(errText)
+			process.exit()
 		}
 
 		switch (req.headers.type) {
@@ -1320,6 +1311,6 @@ async function fetchSources() {
 		process.exit()
 	})
 	.listen(projectJson.port, function() {
-		if (MODE != 'build') console.log(`Serving ${green(projectJson.name || path.parse(process.cwd()).name)} on port ${yellow(projectJson.port)}`)
+		console.log(`Serving ${green(projectJson.name || path.parse(process.cwd()).name)} on port ${yellow(projectJson.port)}`)
 	})
 })()
